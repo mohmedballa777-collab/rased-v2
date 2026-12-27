@@ -1,0 +1,20 @@
+{
+  "name": "راصد RASED – أرشيف الإيصالات البنكية",
+  "short_name": "راصد",
+  "description": "أرشيف الإيصالات البنكية الذكي المحلي لإدارة وأرشفة الإيصالات حسب البنك والعملة",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0B1F3A",
+  "theme_color": "#0B1F3A",
+  "icons": [
+    {
+      "src": "icon.jpg",
+      "sizes": "1024x1024",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    }
+  ]
+}
