@@ -2524,11 +2524,69 @@
         return 'fb_' + Math.abs(h);
       }
 
+      function getNativePlugin() {
+        return (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.RasedReceipt) ? window.Capacitor.Plugins.RasedReceipt : null;
+      }
+
+      async function ingestParsedReceipt(parsed, imageDataUrl, fallbackHash, fallbackName) {
+        const hash = parsed.sha256 || fallbackHash;
+        if (hash && state.receipts.some(r => r.sha256 === hash)) return false;
+        const today = new Date();
+        state.receipts.unshift({
+          id: 'rc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+          isDemo: false,
+          bankName: parsed.bankName || 'غير معروف',
+          transactionType: parsed.transactionType || 'تحويل بنكي',
+          amount: Number(parsed.amount) || 0,
+          currency: parsed.currency || '',
+          fees: Number(parsed.fees) || 0,
+          date: parsed.date || today.toISOString().slice(0, 10),
+          time: parsed.time || today.toTimeString().slice(0, 5),
+          referenceNumber: parsed.referenceNumber || '',
+          senderName: parsed.senderName || '',
+          senderAccount: parsed.senderAccount || '',
+          recipientName: parsed.recipientName || '',
+          recipientAccount: parsed.recipientAccount || '',
+          status: parsed.status || 'غير معروفة',
+          notes: parsed.notes || fallbackName || '',
+          notesOriginal: parsed.notes || fallbackName || '',
+          rawOcrText: parsed.rawOcrText || '',
+          imageDataUrl: imageDataUrl || null,
+          sha256: hash,
+          confidence: Number(parsed.confidence) || 0,
+          reviewRequired: !!parsed.reviewRequired,
+          reviewReason: parsed.reviewReason || '',
+          isManuallyEdited: false,
+          importedAt: today.toISOString()
+        });
+        state.lastScanAt = today.toISOString();
+        return true;
+      }
+
+      async function syncNativePendingReceipts() {
+        const plugin = getNativePlugin();
+        if (!plugin) return;
+        try {
+          const res = await plugin.pullPendingReceipts();
+          const items = (res && Array.isArray(res.items)) ? res.items : [];
+          let added = 0;
+          for (const item of items) {
+            if (await ingestParsedReceipt(item, null, item.sha256, '')) added++;
+          }
+          if (added > 0) {
+            saveState();
+            render();
+            showToast(`تم رصد ${added} إيصال جديد تلقائياً عبر المراقب الخلفي`);
+          }
+        } catch (e) {}
+      }
+
       function handleReceiptFiles(files) {
         if (!files || !files.length) return;
         let added = 0;
         let skipped = 0;
         const total = files.length;
+        const plugin = getNativePlugin();
 
         Array.from(files).forEach(file => {
           const reader = new FileReader();
@@ -2537,51 +2595,37 @@
             const hash = await computeHash(dataUrl.slice(0, 4000) + file.name + file.size);
             if (state.receipts.some(r => r.sha256 === hash)) {
               skipped++;
+            } else if (plugin) {
+              try {
+                showToast('جاري قراءة الإيصال محلياً (OCR)...');
+                const parsed = await plugin.scanImageBase64({ base64: dataUrl });
+                const ok = await ingestParsedReceipt(parsed, dataUrl, hash, file.name);
+                if (ok) added++; else skipped++;
+              } catch (err) {
+                skipped++;
+                showToast('تعذرت القراءة التلقائية للصورة');
+              }
             } else {
               const lowerName = file.name.toLowerCase();
               let detectedBank = 'غير معروف';
               for (const b of BANK_KEYWORDS) {
                 if (b.keys.some(k => lowerName.includes(k))) { detectedBank = b.name; break; }
               }
-              const today = new Date();
-              const dateStr = today.toISOString().slice(0, 10);
-              const timeStr = today.toTimeString().slice(0, 5);
-              state.receipts.unshift({
-                id: 'rc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
-                isDemo: false,
-                bankName: detectedBank,
-                transactionType: 'إيصال مستورد',
-                amount: 0,
-                currency: '',
-                fees: 0,
-                date: dateStr,
-                time: timeStr,
-                referenceNumber: '',
-                senderName: '',
-                senderAccount: '',
-                recipientName: '',
-                recipientAccount: '',
-                status: 'غير معروفة',
-                notes: file.name,
-                notesOriginal: file.name,
-                rawOcrText: `[صورة مستوردة: ${file.name}]\nفي نسخة الويب يتم حفظ الصورة وإحالتها للمراجعة لإدخال/تدقيق الحقول؛ في نسخة Android APK يعمل محرك OCR العربي/الإنجليزي تلقائياً.`,
-                imageDataUrl: dataUrl,
-                sha256: hash,
+              await ingestParsedReceipt({
+                bankName: detectedBank, transactionType: 'إيصال مستورد',
+                amount: 0, currency: '', fees: 0, status: 'غير معروفة',
+                notes: file.name, rawOcrText: `[صورة مستوردة: ${file.name}]`,
                 confidence: detectedBank === 'غير معروف' ? 0.35 : 0.65,
-                reviewRequired: true,
-                reviewReason: 'إيصال مستورد — يرجى تدقيق المبلغ والعملة واعتماد البنك',
-                isManuallyEdited: false,
-                importedAt: today.toISOString()
-              });
-              state.lastScanAt = today.toISOString();
+                reviewRequired: true, reviewReason: 'يرجى تدقيق المبلغ والعملة واعتماد البنك'
+              }, dataUrl, hash, file.name);
               added++;
             }
 
             if (added + skipped === total) {
               saveState();
               render();
-              if (added > 0) showToast(`تم استيراد ${added} إيصال إلى قائمة المراجعة${skipped ? ` وتخطي ${skipped} مكرر` : ''}`);
-              else showToast('تم تخطي الصورة لأنها موجودة مسبقاً (منع التكرار)');
+              if (added > 0) showToast(`تم استيراد وقراءة ${added} إيصال${skipped ? ` وتخطي ${skipped} مكرر` : ''}`);
+              else showToast('تم تخطي الصورة لأنها موجودة مسبقاً');
             }
           };
           reader.readAsDataURL(file);
@@ -2748,12 +2792,29 @@
 
         const toggleMon = document.getElementById('toggleMonitoring');
         if (toggleMon) {
-          toggleMon.addEventListener('change', e => {
-            state.monitoringEnabled = e.target.checked;
-            if (state.monitoringEnabled) state.lastScanAt = new Date().toISOString();
+          toggleMon.addEventListener('change', async e => {
+            const on = e.target.checked;
+            state.monitoringEnabled = on;
+            const plugin = getNativePlugin();
+            if (plugin) {
+              try {
+                if (on) {
+                  const res = await plugin.startMonitoring();
+                  await syncNativePendingReceipts();
+                  showToast(`تم تفعيل المراقبة (رُصد ${res && res.detectedNow ? res.detectedNow : 0} إيصال جديد)`);
+                } else {
+                  await plugin.stopMonitoring();
+                  showToast('تم إيقاف المراقبة الخلفية');
+                }
+              } catch (err) {
+                showToast('يرجى منح صلاحية الوصول إلى الصور من إعدادات الهاتف');
+              }
+            } else {
+              showToast(on ? 'تم تفعيل المراقبة التلقائية للإيصالات' : 'تم إيقاف المراقبة مؤقتاً');
+            }
+            if (on) state.lastScanAt = new Date().toISOString();
             saveState();
             updateHeaderStatus();
-            showToast(state.monitoringEnabled ? 'تم تفعيل المراقبة التلقائية للإيصالات' : 'تم إيقاف المراقبة مؤقتاً');
           });
         }
 
@@ -2889,6 +2950,8 @@
 
       applyTheme(state.theme);
       render();
+      syncNativePendingReceipts();
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) syncNativePendingReceipts(); });
     })();
   </script>
 </body>
