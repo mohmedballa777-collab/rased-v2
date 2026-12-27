@@ -158,10 +158,12 @@
       flex-direction: column;
       justify-content: flex-start;
       width: 100%;
-      max-width: 480px;
+      max-width: 520px;
       margin: 0 auto;
-      padding: 20px 16px 24px;
+      padding: 14px 14px 14px;
+      gap: 14px;
       overflow: hidden;
+      min-height: 0;
     }
 
     .header-inner {
@@ -522,15 +524,15 @@
       color: var(--text);
     }
 
-    /* Compact KPI Indicators Card centered between Header and the 9 icons */
+    /* Compact KPI Indicators Card directly under Header */
     .kpi-card {
+      flex-shrink: 0;
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 16px;
       box-shadow: var(--shadow);
-      padding: 14px 10px;
-      margin-top: auto;
-      margin-bottom: auto;
+      padding: 13px 10px;
+      margin: 0;
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
       align-items: center;
@@ -566,61 +568,74 @@
       white-space: nowrap;
     }
 
-    /* 9 Home Launcher Icons — Compact, No Card Box, Always 3 per row */
+    /* 9 Home Cards — 3x3 grid evenly filling remaining space between KPI card and Footer */
     .cards-grid {
+      flex: 1;
+      min-height: 0;
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
-      column-gap: 10px;
-      row-gap: 16px;
+      grid-template-rows: repeat(3, minmax(0, 1fr));
+      gap: 11px;
       width: 100%;
-      max-width: 420px;
-      margin: 0 auto auto;
+      margin: 0;
     }
 
     .home-card {
       position: relative;
-      background: transparent;
-      border: 0;
-      box-shadow: none;
-      padding: 4px 2px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      box-shadow: var(--shadow);
+      padding: 12px 6px;
       display: flex;
       flex-direction: column;
       align-items: center;
-      justify-content: flex-start;
-      gap: 6px;
+      justify-content: center;
+      gap: 9px;
       text-align: center;
-      transition: transform 0.16s ease;
+      min-height: 0;
+      transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
     }
 
     .home-card:hover,
     .home-card:active {
-      transform: scale(0.95);
+      transform: translateY(-2px);
+      box-shadow: var(--shadow-hover);
+      border-color: var(--accent);
     }
 
     .home-card-icon {
-      width: 58px;
-      height: 58px;
-      border-radius: 18px;
+      width: 52px;
+      height: 52px;
+      border-radius: 16px;
       display: flex;
       align-items: center;
       justify-content: center;
       color: #FFFFFF;
       box-shadow: 0 7px 16px rgba(0, 0, 0, 0.16);
       position: relative;
+      flex-shrink: 0;
     }
 
     .home-card-icon svg {
-      width: 28px;
-      height: 28px;
+      width: 26px;
+      height: 26px;
     }
 
     .home-card h3 {
       margin: 0;
-      font-size: 0.82rem;
+      font-size: 0.84rem;
       font-weight: 800;
       color: var(--text);
       line-height: 1.25;
       white-space: nowrap;
+    }
+
+    @media (max-width: 390px) {
+      .home-card-icon { width: 46px; height: 46px; border-radius: 14px; }
+      .home-card-icon svg { width: 23px; height: 23px; }
+      .home-card h3 { font-size: 0.78rem; }
+      .cards-grid { gap: 9px; }
     }
 
     .card-badge {
@@ -2282,6 +2297,21 @@
         return `
           ${renderViewHead('الإعدادات', 'جميع الأقسام قابلة للطي ومغلقة افتراضياً')}
 
+          <div class="panel" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:12px;">
+            <button class="btn btn-primary btn-sm" data-action="import-all-phone" type="button" style="flex-direction:column;gap:4px;padding:10px 6px;">
+              <span style="font-size:1.05rem;">📥</span>
+              <span style="font-size:0.74rem;line-height:1.2;">استيراد الكل</span>
+            </button>
+            <button class="btn btn-accent btn-sm" data-action="refresh-app" type="button" style="flex-direction:column;gap:4px;padding:10px 6px;">
+              <span style="font-size:1.05rem;">🔄</span>
+              <span style="font-size:0.74rem;line-height:1.2;">تحديث</span>
+            </button>
+            <button class="btn btn-danger btn-sm" data-action="open-reset-modal" type="button" style="flex-direction:column;gap:4px;padding:10px 6px;">
+              <span style="font-size:1.05rem;">🗑️</span>
+              <span style="font-size:0.74rem;line-height:1.2;">تصفير</span>
+            </button>
+          </div>
+
           ${renderAccordion('monitoring', 'حالة المراقبة التلقائية', state.monitoringEnabled ? 'نشطة' : 'متوقفة', `
             <div class="switch-row" style="border-bottom:0;padding:2px 0;">
               <div>
@@ -2300,7 +2330,8 @@
               آخر فحص: <strong>${fmtDateTime(state.lastScanAt)}</strong> — جميع البيانات محفوظة محلياً على جهازك.
             </p>
             <div style="display:flex;flex-wrap:wrap;gap:8px;">
-              <button class="btn btn-primary btn-sm" data-action="import-receipts" type="button">استيراد صور إيصالات من الجهاز</button>
+              <button class="btn btn-primary btn-sm" data-action="import-all-phone" type="button">استيراد كل الإيصالات من الهاتف</button>
+              <button class="btn btn-sm" data-action="import-receipts" type="button">اختيار صور محددة</button>
               <button class="btn btn-accent btn-sm" data-action="simulate-scan" type="button">محاكاة اكتشاف إيصال جديد</button>
             </div>
           `)}
@@ -2852,6 +2883,36 @@
           el.addEventListener('click', () => {
             const act = el.getAttribute('data-action');
             if (act === 'import-receipts') document.getElementById('receiptUploadInput').click();
+            else if (act === 'import-all-phone') {
+              const plugin = getNativePlugin();
+              if (plugin) {
+                showToast('جاري فحص واستيراد جميع إيصالات الهاتف...');
+                plugin.scanNow().then(async res => {
+                  await syncNativePendingReceipts();
+                  state.lastScanAt = new Date().toISOString();
+                  saveState();
+                  render();
+                  showToast(`تم الفحص — إيصالات جديدة مكتشفة: ${res && res.detectedNow ? res.detectedNow : 0}`);
+                }).catch(() => showToast('يرجى منح صلاحية الوصول إلى الصور من إعدادات الهاتف'));
+              } else {
+                document.getElementById('receiptUploadInput').click();
+              }
+            } else if (act === 'refresh-app') {
+              const plugin = getNativePlugin();
+              if (plugin) {
+                syncNativePendingReceipts().then(() => {
+                  state.lastScanAt = new Date().toISOString();
+                  saveState();
+                  render();
+                  showToast('تم تحديث البيانات ومزامنة الإيصالات الجديدة');
+                });
+              } else {
+                state.lastScanAt = new Date().toISOString();
+                saveState();
+                render();
+                showToast('تم تحديث الواجهة والبيانات بنجاح');
+              }
+            }
             else if (act === 'dismiss-demo-banner') { state.hasDemoBanner = false; saveState(); render(); }
             else if (act === 'simulate-scan') simulateNewReceipt();
             else if (act === 'print-report') window.print();
