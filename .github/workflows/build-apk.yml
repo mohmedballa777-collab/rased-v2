@@ -39,6 +39,11 @@ jobs:
           fi
           npx cap sync android
 
+      - name: Inject Native OCR & MediaStore Watcher
+        run: |
+          chmod +x patch-android.sh
+          bash patch-android.sh
+
       - name: Build Debug APK
         working-directory: android
         run: |
