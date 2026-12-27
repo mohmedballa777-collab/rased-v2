@@ -67,9 +67,16 @@ object ReceiptParser {
     )
 
     private val receiptKeywords = listOf(
-        "amount", "المبلغ", "transaction", "تحويل", "transfer", "reference", "المرجع",
-        "رقم العملية", "successful", "ناجحة", "تمت العملية", "receipt", "إيصال", "ايصال",
-        "account", "حساب", "المرسل", "المستلم", "fees", "الرسوم", "sdg", "usd", "جنيه", "دولار"
+        "amount", "المبلغ", "transaction", "trx. id", "trx id", "تحويل", "transfer",
+        "reference", "المرجع", "رقم العملية", "successful", "success", "ناجحة", "تمت العملية",
+        "receipt", "إيصال", "ايصال", "account", "حساب", "المرسل", "المستلم",
+        "fees", "الرسوم", "sdg", "usd", "جنيه", "دولار", "comment"
+    )
+
+    private val monthMap = mapOf(
+        "jan" to "01", "feb" to "02", "mar" to "03", "apr" to "04",
+        "may" to "05", "jun" to "06", "jul" to "07", "aug" to "08",
+        "sep" to "09", "oct" to "10", "nov" to "11", "dec" to "12"
     )
 
     fun normalizeDigits(input: String): String {
@@ -100,7 +107,7 @@ object ReceiptParser {
         val lower = norm.lowercase(Locale.ROOT)
         val lines = norm.lines().map { it.trim() }.filter { it.isNotEmpty() }
 
-        // 1. Detect Bank
+        // 1. Bank Detection
         var bankName = "غير معروف"
         for ((official, keys) in bankPatterns) {
             if (keys.any { lower.contains(it.lowercase(Locale.ROOT)) }) {
@@ -109,9 +116,9 @@ object ReceiptParser {
             }
         }
 
-        // Check if image looks like a financial receipt at all
         val keywordHits = receiptKeywords.count { lower.contains(it) }
-        val looksLikeReceipt = (bankName != "غير معروف") || keywordHits >= 2
+        val hasAccountPattern = Regex("""\b\d{4}\s+\d{4}\s+\d{4}\s+\d{4}\b""").containsMatchIn(norm)
+        val looksLikeReceipt = (bankName != "غير معروف") || keywordHits >= 2 || hasAccountPattern
         if (!looksLikeReceipt) {
             return ParsedReceipt(
                 isReceipt = false, bankName = "غير معروف", transactionType = "",
@@ -123,9 +130,9 @@ object ReceiptParser {
             )
         }
 
-        // 2. Detect Currency (never guess!)
+        // 2. Currency (strict — never fabricate)
         val currency = when {
-            Regex("""\bSDG\b|جنيه|ج\.س|س\.ج|Ls""", RegexOption.IGNORE_CASE).containsMatchIn(norm) -> "SDG"
+            Regex("""\bSDG\b|جنيه|ج\.س|س\.ج|\bLs\b""", RegexOption.IGNORE_CASE).containsMatchIn(norm) -> "SDG"
             Regex("""\bUSD\b|دولار|\$""", RegexOption.IGNORE_CASE).containsMatchIn(norm) -> "USD"
             Regex("""\bSAR\b|ريال سعودي""", RegexOption.IGNORE_CASE).containsMatchIn(norm) -> "SAR"
             Regex("""\bAED\b|درهم""", RegexOption.IGNORE_CASE).containsMatchIn(norm) -> "AED"
@@ -133,55 +140,64 @@ object ReceiptParser {
             else -> ""
         }
 
-        // 3. Extract Amount
-        val amount = extractLabeledNumber(
+        // 3. Reference / Trx ID (labeled OR standalone 8-16 digit ID line like Bankak's 20191309111)
+        var ref = extractLabeledValue(
+            lines,
+            listOf("رقم المرجع", "رقم العملية", "المرجع", "transaction id", "trx. id", "trx id", "ref no", "reference", "ref")
+        ).replace(Regex("""[^\w\-]"""), "")
+        if (ref.isEmpty() || ref.equals("Date", true) || ref.equals("Trx", true) || !ref.any { it.isDigit() }) {
+            val standaloneId = lines.firstOrNull { Regex("""^\d{8,18}$""").matches(it) }
+            if (standaloneId != null) ref = standaloneId
+        }
+
+        // 4. Date & Time (supports 26-Dec-2026 21:57:22, yyyy-MM-dd, dd/MM/yyyy)
+        val dateStr = extractDate(norm)
+        val timeMatch = Regex("""\b([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?\b""").find(norm)
+        val timeStr = timeMatch?.value?.take(5) ?: ""
+
+        // 5. Transaction Type
+        var txType = extractLabeledValue(lines, listOf("نوع العملية", "trx. type", "trx type", "transaction type"))
+        if (txType.isEmpty() || isLabelNoise(txType)) {
+            txType = when {
+                lower.contains("other account fund transfer") -> "تحويل لحساب آخر"
+                lower.contains("own account") -> "تحويل بين حساباتك"
+                Regex("""فاتورة|bill|payment|سداد|دفع""", RegexOption.IGNORE_CASE).containsMatchIn(norm) -> "دفع"
+                Regex("""سحب|withdraw""", RegexOption.IGNORE_CASE).containsMatchIn(norm) -> "سحب"
+                Regex("""إيداع|ايداع|deposit""", RegexOption.IGNORE_CASE).containsMatchIn(norm) -> "إيداع"
+                Regex("""محفظة|wallet|fawry|فوري""", RegexOption.IGNORE_CASE).containsMatchIn(norm) -> "محفظة إلكترونية"
+                else -> "تحويل بنكي"
+            }
+        }
+
+        // 6. Amount (labeled -> currency adjacent -> standalone decimal amount like 420000.00)
+        var amount = extractLabeledNumber(
             lines,
             listOf("المبلغ", "قيمة العملية", "مبلغ التحويل", "amount", "total amount", "value", "total")
-        ) ?: extractCurrencyAdjacentNumber(norm)
+        ) ?: 0.0
+        if (amount <= 0.0) amount = extractCurrencyAdjacentNumber(norm)
+        if (amount <= 0.0) {
+            val decLine = lines.firstOrNull { Regex("""^\d{1,3}(?:,?\d{3})*\.\d{2}$""").matches(it) }
+            if (decLine != null) amount = decLine.replace(",", "").toDoubleOrNull() ?: 0.0
+        }
 
-        // 4. Extract Fees
+        // 7. Fees
         val fees = extractLabeledNumber(
             lines,
             listOf("الرسوم", "عمولة", "رسوم", "fees", "fee", "commission", "charges")
         ) ?: 0.0
 
-        // 5. Extract Reference Number
-        val ref = extractLabeledValue(
-            lines,
-            listOf("رقم المرجع", "رقم العملية", "المرجع", "transaction id", "trx id", "ref no", "reference", "ref", "id")
-        ).replace(Regex("""[^\w\-]"""), "")
+        // 8. Accounts (16-digit Bankak pattern first, then labeled fallback)
+        val spacedAccounts = Regex("""\b\d{4}\s+\d{4}\s+\d{4}\s+\d{4}\b""")
+            .findAll(norm).map { it.value.trim() }.toList()
 
-        // 6. Extract Date & Time
-        val dateMatch = Regex("""(\d{4}[-/]\d{1,2}[-/]\d{1,2})|(\d{1,2}[-/]\d{1,2}[-/]\d{4})""").find(norm)
-        val dateStr = dateMatch?.value?.let { normalizeDate(it) } ?: ""
-        val timeMatch = Regex("""\b([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?\b""").find(norm)
-        val timeStr = timeMatch?.value?.take(5) ?: ""
-
-        // 7. Extract Names & Accounts
-        val senderName = extractLabeledValue(
-            lines,
-            listOf("اسم المرسل", "من حساب", "المرسل", "from name", "sender name", "sender")
+        var senderAccount = if (spacedAccounts.size >= 1) spacedAccounts[0] else extractAccountNear(
+            lines, listOf("حساب المرسل", "من رقم", "من حساب", "from account", "sender account", "from")
         )
-        val senderAccount = extractAccountNear(
-            lines,
-            listOf("حساب المرسل", "من رقم", "من حساب", "from account", "sender account", "from")
-        )
-        val recipientName = extractLabeledValue(
-            lines,
-            listOf("اسم المستلم", "المستفيد", "المستلم", "إلى", "الى", "beneficiary", "recipient name", "recipient", "to name")
-        )
-        val recipientAccount = extractAccountNear(
-            lines,
-            listOf("حساب المستلم", "رقم الحساب", "حساب المستفيد", "to account", "beneficiary account", "account number", "account no")
+        var recipientAccount = if (spacedAccounts.size >= 2) spacedAccounts[1] else extractAccountNear(
+            lines, listOf("حساب المستلم", "رقم الحساب", "حساب المستفيد", "to account", "beneficiary account", "account number", "account no", "to")
         )
 
-        // 8. Extract Notes / Description
-        val notes = extractLabeledValue(
-            lines,
-            listOf("الملاحظات", "ملاحظات", "الوصف", "البيان", "comment", "notes", "note", "description", "remarks")
-        )
-
-        // 9. Detect Status
+        // 9. Status
         val status = when {
             Regex("""ناجحة|تمت العملية|تم التحويل|successful|success|completed|approved""", RegexOption.IGNORE_CASE).containsMatchIn(norm) -> "ناجحة"
             Regex("""فاشلة|مرفوضة|failed|declined|rejected|error""", RegexOption.IGNORE_CASE).containsMatchIn(norm) -> "فاشلة"
@@ -189,16 +205,37 @@ object ReceiptParser {
             else -> "غير معروفة"
         }
 
-        // 10. Detect Transaction Type
-        val txType = when {
-            Regex("""فاتورة|bill|payment|سداد|دفع""", RegexOption.IGNORE_CASE).containsMatchIn(norm) -> "دفع"
-            Regex("""سحب|withdraw""", RegexOption.IGNORE_CASE).containsMatchIn(norm) -> "سحب"
-            Regex("""إيداع|ايداع|deposit""", RegexOption.IGNORE_CASE).containsMatchIn(norm) -> "إيداع"
-            Regex("""محفظة|wallet|fawry|فوري""", RegexOption.IGNORE_CASE).containsMatchIn(norm) -> "محفظة إلكترونية"
-            else -> "تحويل بنكي"
+        // 10. Names & Notes (smart Bankak column extraction: after "Success" line)
+        var senderName = extractLabeledValue(lines, listOf("اسم المرسل", "sender name", "from name"))
+        var recipientName = extractLabeledValue(lines, listOf("اسم المستلم", "المستفيد", "recipient name", "to account title", "beneficiary"))
+        var notes = extractLabeledValue(lines, listOf("الملاحظات", "ملاحظات", "الوصف", "البيان", "comment", "notes", "note", "description", "remarks"))
+
+        if (isLabelNoise(senderName)) senderName = ""
+        if (isLabelNoise(recipientName)) recipientName = ""
+        if (isLabelNoise(notes)) notes = ""
+
+        val successIdx = lines.indexOfFirst {
+            it.equals("success", true) || it.equals("successful", true) || it.contains("ناجحة")
+        }
+        if (successIdx >= 0) {
+            val afterSuccess = lines.drop(successIdx + 1)
+                .takeWhile { !isLabelLine(it) && !it.lowercase(Locale.ROOT).contains("print") && !it.lowercase(Locale.ROOT).contains("download") }
+                .map { cleanNoise(it) }
+                .filter { it.length >= 2 }
+
+            if (recipientName.isEmpty() && afterSuccess.isNotEmpty()) {
+                val candName = afterSuccess.firstOrNull { !isPureNoise(it) && it.any { ch -> ch.isLetter() } }
+                if (candName != null) recipientName = candName
+            }
+            if (notes.isEmpty() && afterSuccess.size >= 2) {
+                val nameUsed = recipientName
+                val candNote = afterSuccess.firstOrNull { it != nameUsed && !isPureNoise(it) && it.any { ch -> ch in '\u0600'..'\u06FF' } }
+                    ?: afterSuccess.getOrNull(1)
+                if (candNote != null && !isPureNoise(candNote)) notes = candNote
+            }
         }
 
-        // 11. Compute confidence & review reasons strictly without guessing
+        // 11. Confidence & Review
         val reasons = mutableListOf<String>()
         var score = 0.0
         if (bankName != "غير معروف") score += 0.30 else reasons.add("البنك غير معروف")
@@ -233,6 +270,45 @@ object ReceiptParser {
         )
     }
 
+    private fun isLabelLine(s: String): Boolean {
+        val l = s.trim().lowercase(Locale.ROOT)
+        return l in listOf(
+            "trx. id", "trx id", "date & time", "date", "trx. type", "trx type",
+            "amount", "from", "to", "status", "to account title", "comment",
+            "notes", "print", "download", "share"
+        ) || l.startsWith("©") || l.contains("bank of khartoum")
+    }
+
+    private fun isLabelNoise(s: String): Boolean {
+        return s.isBlank() || isLabelLine(s) || s.length <= 2
+    }
+
+    private fun isPureNoise(s: String): Boolean {
+        val l = s.trim().lowercase(Locale.ROOT)
+        return l in listOf("daw", "drop", "tet", "oe", "print", "download", "share") || l.length < 3
+    }
+
+    private fun cleanNoise(s: String): String {
+        return s
+            .replace(Regex("""^[\s\-•·*0oO|]+(?=[A-Za-z\u0600-\u06FF])"""), "")
+            .replace(Regex("""\s+(drop|daw|tet|print|download|share)\b.*$""", RegexOption.IGNORE_CASE), "")
+            .trim()
+    }
+
+    private fun extractDate(norm: String): String {
+        // e.g. 26-Dec-2026
+        val alpha = Regex("""\b(\d{1,2})[-/\s]([A-Za-z]{3})[A-Za-z]*[-/\s](\d{4})\b""").find(norm)
+        if (alpha != null) {
+            val d = alpha.groupValues[1].padStart(2, '0')
+            val m = monthMap[alpha.groupValues[2].lowercase(Locale.ROOT)] ?: "01"
+            val y = alpha.groupValues[3]
+            return "$y-$m-$d"
+        }
+        val num = Regex("""(\d{4}[-/]\d{1,2}[-/]\d{1,2})|(\d{1,2}[-/]\d{1,2}[-/]\d{4})""").find(norm)
+        if (num != null) return normalizeDate(num.value)
+        return ""
+    }
+
     private fun extractLabeledValue(lines: List<String>, labels: List<String>): String {
         for (i in lines.indices) {
             val line = lines[i]
@@ -243,8 +319,8 @@ object ReceiptParser {
                     val after = line.substring(idx + lbl.length)
                         .trimStart(' ', ':', '-', '=', '•', '|', '\t')
                         .trim()
-                    if (after.isNotEmpty()) return after
-                    if (i + 1 < lines.size) return lines[i + 1].trim()
+                    if (after.isNotEmpty() && !isLabelLine(after)) return after
+                    if (i + 1 < lines.size && !isLabelLine(lines[i + 1])) return lines[i + 1].trim()
                 }
             }
         }
