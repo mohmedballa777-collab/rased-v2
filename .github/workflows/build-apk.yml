@@ -43,6 +43,14 @@ jobs:
         run: |
           chmod +x patch-android.sh
           bash patch-android.sh
+          python3 - << 'PY'
+          p = 'android/build.gradle'
+          txt = open(p, encoding='utf-8').read()
+          if 'jitpack.io' not in txt:
+              txt = txt.replace('mavenCentral()', "mavenCentral()\n        maven { url 'https://jitpack.io' }")
+              open(p, 'w', encoding='utf-8').write(txt)
+          print('Added jitpack.io to android/build.gradle')
+          PY
 
       - name: Build Debug APK
         working-directory: android
